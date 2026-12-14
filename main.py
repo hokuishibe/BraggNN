@@ -1,4 +1,4 @@
-from model_wo_nlb import model_init, BraggNN
+import importlib
 import torch, argparse, os, time, sys, shutil, logging
 from util import str2bool, str2tuple, s2ituple
 from torch.utils.data import DataLoader
@@ -13,9 +13,12 @@ parser.add_argument('-mbsz',   type=int, default=512, help='mini batch size')
 parser.add_argument('-maxep',  type=int, default=500, help='max training epoches')
 parser.add_argument('-fcsz',   type=s2ituple, default='16_8_4_2', help='size of dense layers')
 parser.add_argument('-psz',    type=int, default=11, help='working patch size')
+parser.add_argument('-arch',   type=str, default='wo_nlb', choices=['wo_nlb', 'nlb', 'tiny'], help='model_wo_nlb.py / model.py / model_tiny.py')
 parser.add_argument('-aug',    type=int, default=1, help='augmentation size')
 
 args, unparsed = parser.parse_known_args()
+_mod = importlib.import_module({'wo_nlb': 'model_wo_nlb', 'nlb': 'model', 'tiny': 'model_tiny'}[args.arch])
+model_init, BraggNN = _mod.model_init, _mod.BraggNN
 
 if len(unparsed) > 0:
     print('Unrecognized argument(s): \n%s \nProgram exiting ... ... ' % '\n'.join(unparsed))
@@ -42,7 +45,7 @@ def main(args):
     ds_valid = BraggNNDataset(psz=args.psz, rnd_shift=0, use='validation')
     dl_valid = DataLoader(dataset=ds_valid, batch_size=args.mbsz, shuffle=False, \
                           num_workers=8, prefetch_factor=args.mbsz, drop_last=False, pin_memory=True)
- 
+
     logging.info("[%.3f] loaded training set with %d samples, and validation set with %d samples " % (\
                  time.time(), len(ds_train), len(ds_valid)))
 
@@ -58,9 +61,11 @@ def main(args):
     criterion = torch.nn.MSELoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr) 
     time_on_training = 0
+    best_ep, best_val = -1, np.inf
     for epoch in range(args.maxep):
         ep_tick = time.time()
         time_comp = 0
+        model.train()
         for X_mb, y_mb in dl_train:
             it_comp_tick = time.time()
 
@@ -79,14 +84,8 @@ def main(args):
                    time.time(), epoch, args.psz * loss.cpu().detach().numpy(), time_e2e, time_comp, 100*time_comp/time_e2e)
         logging.info(_prints)
 
-        pred_val, gt_val = [], []
-        for X_mb_val, y_mb_val in dl_valid:
-            with torch.no_grad():
-                _pred = model.forward(X_mb_val.to(torch_devs))
-                pred_val.append(_pred.cpu().numpy())
-                gt_val.append(y_mb_val.numpy())
-        pred_val = np.concatenate(pred_val, axis=0)
-        gt_val   = np.concatenate(gt_val,   axis=0)
+        model.eval()  # BatchNorm (model_tiny.py) must use running statistics for evaluation
+        pred_val, gt_val = predict(model, dl_valid)
 
         pred_train = pred.cpu().detach().numpy()  
         true_train = y_mb.cpu().numpy()  
@@ -100,9 +99,24 @@ def main(args):
                      (epoch, l2norm_val.shape[0], l2norm_val.mean()) + tuple(np.percentile(l2norm_val, (50, 75, 95, 99.5))) ) )
 
         torch.save(model.state_dict(), "%s/mdl-it%05d.pth" % (itr_out_dir, epoch))
+        if l2norm_val.mean() < best_val:
+            best_ep, best_val = epoch, l2norm_val.mean()
 
     logging.info("Trained for %3d epoches, each with %d steps (BS=%d) took %.3f seconds" % (\
                  args.maxep, len(dl_train), args.mbsz, time_on_training*1e-3))
+
+    best_path = "%s/mdl-it%05d.pth" % (itr_out_dir, best_ep)
+    shutil.copyfile(best_path, "%s/mdl-best.pth" % itr_out_dir)
+    logging.info("Best validation epoch: %05d (Avg. %.4f pixels), copied to %s/mdl-best.pth" % (best_ep, best_val, itr_out_dir))
+
+
+@torch.no_grad()
+def predict(model, dl):
+    pred, gt = [], []
+    for X_mb, y_mb in dl:
+        pred.append(model.forward(X_mb.to(torch_devs)).cpu().numpy())
+        gt.append(y_mb.numpy())
+    return np.concatenate(pred, axis=0), np.concatenate(gt, axis=0)
 
 if __name__ == "__main__":
     main(args)
