@@ -49,8 +49,8 @@ class BraggNN(torch.nn.Module):
             self.cnn_ops += [
                             torch.nn.Conv2d(in_channels=ic, out_channels=oc, kernel_size=3, \
                                 stride=1, padding=0),
-                            torch.nn.LeakyReLU(negative_slope=0.01),
-                            #torch.nn.ReLU(),
+                            #torch.nn.LeakyReLU(negative_slope=0.01),
+                            torch.nn.ReLU(),
             ]
             fsz -= 2
         self.nlb = NLB(in_ch=cnn_out_chs[0])
@@ -59,8 +59,8 @@ class BraggNN(torch.nn.Module):
         for ic, oc in zip(dense_in_chs, fcsz):
             self.dense_ops += [
                             torch.nn.Linear(ic, oc),
-                            torch.nn.LeakyReLU(negative_slope=0.01),
-                            #torch.nn.ReLU(),
+                            #torch.nn.LeakyReLU(negative_slope=0.01),
+                            torch.nn.ReLU(),
             ]
         # output layer
         self.dense_ops += [torch.nn.Linear(fcsz[-1], 2), ]
